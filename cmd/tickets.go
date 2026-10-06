@@ -14,6 +14,7 @@ import (
 )
 
 type TicketsCmdGroup struct {
+	Export         TicketsExportCmd         `cmd:"" help:"Export your unresolved tickets and recent conversations for AI triage"`
 	Overview       TicketsOverviewCmd       `cmd:"" help:"Overview of your unresolved tickets: awaiting agent, waiting on customer"`
 	FillStartDates TicketsFillStartDatesCmd `cmd:"" help:"Autofill planned_start_date from created_at on your unresolved tickets"`
 	PushEndDates   TicketsPushEndDatesCmd   `cmd:"" help:"Update planned_end_date to now + N business days on your unresolved tickets"`

@@ -1,10 +1,12 @@
 # fsvc
 
 `fsvc` is a single-binary CLI for the Freshservice private API (`/api/_/`),
-authenticated with a session cookie. It does three things:
+authenticated with a session cookie. It provides:
 
 - `tickets overview` — your unresolved tickets, split into *waiting on
   customer* and *awaiting agent*
+- `tickets export` exports your unresolved tickets and recent conversations
+  as Markdown or HTML for AI triage
 - `tickets fill-start-dates` — autofill `planned_start_date` from `created_at`
 - `tickets push-end-dates` — set `planned_end_date` to N business days after
   each ticket's last message
@@ -93,6 +95,34 @@ fsvc tickets overview --query-json '{"filter":"123"}'
 | `--query-json` | Raw JSON query params for the tickets endpoint |
 | `[filter]` | Optional ticket filter/view ID positional argument |
 | `--page`, `--per-page` | Paging for the underlying list calls |
+
+### `fsvc tickets export`
+
+Export all self-assigned unresolved tickets, using the same view as
+`tickets overview`. Each ticket includes its ID, subject, link, numeric status
+and priority, creation timestamp, and latest conversations. All conversation
+types are included without filtering: incoming replies, outgoing replies,
+public notes, and private notes. The default is 3 conversations per ticket;
+`--messages N` selects another positive count. Selected conversations appear
+oldest-first with message IDs, author IDs, timestamps, and private/incoming
+labels. Outgoing replies and public notes share a label because the exported
+fields do not distinguish them.
+
+```bash
+fsvc tickets export > triage.md
+fsvc tickets export --messages 10 > triage.md
+fsvc tickets export --messages 3 --format html > triage.html
+```
+
+`--format` accepts `md` (default) or `html`. HTML wraps the report in a
+standalone, escaped, preformatted document; ticket HTML never executes.
+Message content uses `body_text` when available, otherwise the escaped `body`
+HTML source. Tickets without conversations remain in the export. Ticket and
+conversation pagination is followed as needed. Output goes to stdout only
+once all requests succeed; errors do not emit a partial report.
+
+Exports include private notes and may contain sensitive customer or internal
+data. Review and redact before sharing.
 
 ### `fsvc tickets fill-start-dates`
 
