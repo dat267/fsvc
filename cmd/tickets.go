@@ -36,9 +36,10 @@ var classifyColumns = []Column{
 }
 
 type catTicket struct {
-	id        int64
-	ticket    Ticket
-	lastMsgAt time.Time
+	id               int64
+	ticket           Ticket
+	lastMsgAt        time.Time
+	messagesSinceOwn int
 }
 
 // toCatTickets wraps tickets with no last-message timestamp (the unassigned
@@ -144,7 +145,7 @@ func (c *TicketsOverviewCmd) Run(ctx context.Context, client *Client) error {
 	fmt.Printf("## Waiting on customer > %g business days — follow up or resolve (%d)\n\n", c.OlderThanDays, len(staleAgent))
 	printCatTable(staleAgent, client)
 	fmt.Printf("\n## Last reply from someone else, awaiting agent (%d)\n\n", len(awaitingCustomer))
-	printCatTable(awaitingCustomer, client)
+	printAwaitingAgentTable(awaitingCustomer, client)
 	return nil
 }
 
@@ -226,13 +227,42 @@ func classifyTicket(ctx context.Context, client *Client, t Ticket, olderThanDays
 	}
 
 	cat := Classify(t.ResponderID, lastMsg, lastUserID, t.CreatedAt, olderThanDays, now)
-	if cat == CategoryCustomer || cat == CategoryStaleAgent {
+	if cat == CategoryCustomer {
+		entry.lastMsgAt = lastMsg
+		count, err := client.MessagesSinceLastReply(ctx, t.ID, *t.ResponderID)
+		if err != nil {
+			return entry, CategoryNone, fmt.Errorf("ticket %d message count: %w", t.ID, err)
+		}
+		entry.messagesSinceOwn = count
+	} else if cat == CategoryStaleAgent {
 		entry.lastMsgAt = lastMsg
 		if lastMsg.IsZero() {
 			entry.lastMsgAt = t.CreatedAt
 		}
 	}
 	return entry, cat, nil
+}
+
+func printAwaitingAgentTable(entries []catTicket, client *Client) {
+	if len(entries) == 0 {
+		fmt.Println("(none)")
+		return
+	}
+	columns := append(append([]Column(nil), classifyColumns...), Column{Header: "Messages since your last reply", Path: "messages"})
+	rows := make([]map[string]any, len(entries))
+	for i, e := range entries {
+		ref := e.lastMsgAt
+		if ref.IsZero() {
+			ref = e.ticket.CreatedAt
+		}
+		rows[i] = map[string]any{
+			"subject":  truncate(e.ticket.Subject, 40),
+			"link":     fmt.Sprintf("%s/a/tickets/%d", client.BaseURL(), e.id),
+			"days":     fmt.Sprintf("%.1f", BusinessDaysBetween(ref, nowInTZ())),
+			"messages": e.messagesSinceOwn,
+		}
+	}
+	fmt.Print(RenderTable(columns, rows))
 }
 
 func printCatTable(entries []catTicket, client *Client) {
