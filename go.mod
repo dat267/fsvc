@@ -1,6 +1,6 @@
 module github.com/dat267/fsvc
 
-go 1.27.1
+go 1.27.4
 
 require github.com/alecthomas/kong v1.16.1
 
