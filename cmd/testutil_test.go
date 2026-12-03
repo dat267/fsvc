@@ -43,10 +43,20 @@ type putRecord struct {
 	Body string
 }
 
-// setTimeZone pins the --time-zone value for the duration of a test.
-func setTimeZone(t *testing.T, zone string) {
+// clearTimeZone pins an empty --time-zone for the duration of a test, so the
+// account timezone is inferred from ticket dates rather than the environment.
+func clearTimeZone(t *testing.T) {
 	t.Helper()
 	old := tz
-	tz = zone
+	tz = ""
 	t.Cleanup(func() { tz = old })
+}
+
+// setAwaitingAgentRegex pins the configured awaiting-agent pattern for the
+// duration of a test.
+func setAwaitingAgentRegex(t *testing.T, pattern string) {
+	t.Helper()
+	old := awaitingAgentRegex
+	awaitingAgentRegex = pattern
+	t.Cleanup(func() { awaitingAgentRegex = old })
 }

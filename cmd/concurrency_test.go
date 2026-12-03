@@ -29,16 +29,16 @@ type inflightTracker struct {
 
 	mu    sync.Mutex
 	cur   int
-	max   int
+	peak  int
 	total int
 }
 
-func (t *inflightTracker) handler(w http.ResponseWriter, r *http.Request) {
+func (t *inflightTracker) handler(_ http.ResponseWriter, _ *http.Request) {
 	t.mu.Lock()
 	t.cur++
 	t.total++
-	if t.cur > t.max {
-		t.max = t.cur
+	if t.cur > t.peak {
+		t.peak = t.cur
 	}
 	t.mu.Unlock()
 
@@ -49,10 +49,10 @@ func (t *inflightTracker) handler(w http.ResponseWriter, r *http.Request) {
 	t.mu.Unlock()
 }
 
-func (t *inflightTracker) stats() (max, total int) {
+func (t *inflightTracker) stats() (int, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.max, t.total
+	return t.peak, t.total
 }
 
 // ticketListBody is a ticket-list mock body with n self-assigned tickets.
@@ -73,7 +73,7 @@ func TestClassifyConcurrencyBoundsInFlight(t *testing.T) {
 	body := ticketListBody(tickets)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, body)
 	})
@@ -91,15 +91,15 @@ func TestClassifyConcurrencyBoundsInFlight(t *testing.T) {
 		}
 	})
 
-	max, total := track.stats()
+	peak, total := track.stats()
 	if total != tickets {
 		t.Errorf("expected %d conversation fetches, got %d", tickets, total)
 	}
-	if max > 2 {
-		t.Errorf("expected at most 2 in-flight requests, saw %d", max)
+	if peak > 2 {
+		t.Errorf("expected at most 2 in-flight requests, saw %d", peak)
 	}
-	if max < 2 {
-		t.Errorf("expected the conversation scan to run in parallel, max in-flight was %d", max)
+	if peak < 2 {
+		t.Errorf("expected the conversation scan to run in parallel, max in-flight was %d", peak)
 	}
 }
 
@@ -112,7 +112,7 @@ func TestClassifyConcurrencyOneRunsSequentially(t *testing.T) {
 	body := ticketListBody(tickets)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, body)
 	})
@@ -130,12 +130,12 @@ func TestClassifyConcurrencyOneRunsSequentially(t *testing.T) {
 		}
 	})
 
-	max, total := track.stats()
+	peak, total := track.stats()
 	if total != tickets {
 		t.Errorf("expected %d conversation fetches, got %d", tickets, total)
 	}
-	if max != 1 {
-		t.Errorf("expected strictly sequential fetches with --concurrency 1, saw %d in flight", max)
+	if peak != 1 {
+		t.Errorf("expected strictly sequential fetches with --concurrency 1, saw %d in flight", peak)
 	}
 }
 
@@ -165,15 +165,15 @@ func TestChangeSetApplyConcurrencyBoundsInFlight(t *testing.T) {
 		}
 	})
 
-	max, total := track.stats()
+	peak, total := track.stats()
 	if total != changes {
 		t.Errorf("expected %d PUTs, got %d", changes, total)
 	}
-	if max > 3 {
-		t.Errorf("expected at most 3 in-flight PUTs, saw %d", max)
+	if peak > 3 {
+		t.Errorf("expected at most 3 in-flight PUTs, saw %d", peak)
 	}
-	if max < 3 {
-		t.Errorf("expected PUTs to run in parallel, max in-flight was %d", max)
+	if peak < 3 {
+		t.Errorf("expected PUTs to run in parallel, max in-flight was %d", peak)
 	}
 }
 

@@ -7,8 +7,10 @@ import (
 	"net/url"
 )
 
+// SessionCmd verifies that the configured session cookie is accepted.
 type SessionCmd struct{}
 
+// Run probes the tickets endpoint and reports the visible ticket count.
 func (c *SessionCmd) Run(ctx context.Context, client *Client) error {
 	data, err := client.Get(ctx, "tickets", url.Values{"per_page": {"1"}})
 	if err != nil {

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -28,6 +29,21 @@ type Conversation struct {
 	UserID    int64
 	Incoming  bool
 	CreatedAt time.Time
+	BodyText  string
+	Body      string
+}
+
+// Text returns the message body, preferring the plain-text field.
+func (c Conversation) Text() string {
+	return messageText(c.BodyText, c.Body)
+}
+
+// messageText returns the plain-text body, falling back to the HTML source.
+func messageText(bodyText, body string) string {
+	if bodyText != "" {
+		return bodyText
+	}
+	return body
 }
 
 // ParseTicket converts a decoded JSON ticket object into a typed Ticket.
@@ -104,7 +120,7 @@ func decodeTickets(body []byte) ([]Ticket, bool, error) {
 		} `json:"meta"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("decode tickets: %w", err)
 	}
 	tickets := make([]Ticket, len(doc.Tickets))
 	for i, t := range doc.Tickets {
@@ -121,14 +137,23 @@ func decodeConversations(body []byte) ([]Conversation, error) {
 			UserID    int64  `json:"user_id"`
 			Incoming  bool   `json:"incoming"`
 			CreatedAt string `json:"created_at"`
+			BodyText  string `json:"body_text"`
+			Body      string `json:"body"`
 		} `json:"conversations"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decode conversations: %w", err)
 	}
 	convs := make([]Conversation, len(doc.Conversations))
 	for i, c := range doc.Conversations {
-		convs[i] = Conversation{ID: c.ID, UserID: c.UserID, Incoming: c.Incoming, CreatedAt: timeOf(c.CreatedAt)}
+		convs[i] = Conversation{
+			ID:        c.ID,
+			UserID:    c.UserID,
+			Incoming:  c.Incoming,
+			CreatedAt: timeOf(c.CreatedAt),
+			BodyText:  c.BodyText,
+			Body:      c.Body,
+		}
 	}
 	return convs, nil
 }

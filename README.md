@@ -81,6 +81,21 @@ Your unresolved tickets in two lists: *waiting on customer* (last message is
 yours and the customer has not replied for `--older-than-days` business days,
 default 2) and *awaiting agent* (the last message is theirs).
 
+`--awaiting-agent-regex` (or the `awaiting-agent-regex` config key or
+`FSVC_AWAITING_AGENT_REGEX`) moves a ticket into *awaiting agent* when its
+latest comment matches, even if you wrote it. Use it to catch replies that ask
+a question or promise a follow-up, so your own last message cannot hide the
+ticket:
+
+```bash
+fsvc tickets overview --awaiting-agent-regex '(?i)please confirm|let me know|will update'
+fsvc config set awaiting-agent-regex '(?i)please confirm|let me know'
+```
+
+The pattern is a Go regular expression, matched against the latest comment's
+`body_text` (its HTML `body` when that is absent). An invalid pattern is an
+error, not a silent no-op. Unassigned tickets are never promoted this way.
+
 ```bash
 fsvc tickets overview
 fsvc tickets overview --older-than-days 5
@@ -92,6 +107,7 @@ fsvc tickets overview --query-json '{"filter":"123"}'
 | --- | --- |
 | `--older-than-days` | Business days waiting on the customer before flagging (default 2) |
 | `--include-unassigned` | Also list unassigned tickets (not your queue; costs one extra request) |
+| `--awaiting-agent-regex` | Regex over the latest comment that makes a ticket await an agent |
 | `--query-json` | Raw JSON query params for the tickets endpoint |
 | `[filter]` | Optional ticket filter/view ID positional argument |
 | `--page`, `--per-page` | Paging for the underlying list calls |
@@ -194,6 +210,7 @@ environment variables override the file.
 | `base-url` | `--base-url` | `FSVC_BASE_URL` | override base URL (default `https://<subdomain>.freshservice.com`) |
 | `time-zone` | `--time-zone` | `FSVC_TZ` | timezone for business-day math (e.g. `Europe/London`) |
 | `concurrency` | `--concurrency` | `FSVC_CONCURRENCY` | max in-flight requests (default 8) |
+| `awaiting-agent-regex` | `--awaiting-agent-regex` | `FSVC_AWAITING_AGENT_REGEX` | regex over the latest comment that marks a ticket as awaiting an agent |
 
 Point at a mock server with `--base-url http://127.0.0.1:PORT` for safe testing.
 

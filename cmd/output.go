@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 )
 
+// Column is one column of a rendered table: a header, the row key to read,
+// and an optional formatter.
 type Column struct {
 	Header string
 	Path   string
@@ -23,9 +25,11 @@ func (c Column) format(v any) string {
 	return FormatValue(v)
 }
 
+// Lookup resolves a dotted path against a row, returning nil when any part of
+// the path is missing or not a map.
 func Lookup(m map[string]any, path string) any {
 	cur := any(m)
-	for _, part := range strings.Split(path, ".") {
+	for part := range strings.SplitSeq(path, ".") {
 		mm, ok := cur.(map[string]any)
 		if !ok {
 			return nil
@@ -38,6 +42,7 @@ func Lookup(m map[string]any, path string) any {
 	return cur
 }
 
+// FormatValue renders a cell value as the table prints it.
 func FormatValue(v any) string {
 	switch t := v.(type) {
 	case nil:
@@ -55,6 +60,34 @@ func FormatValue(v any) string {
 
 // RenderTable renders rows as a GitHub-flavored markdown table.
 func RenderTable(columns []Column, rows []map[string]any) string {
+	widths := columnWidths(columns, rows)
+
+	var b strings.Builder
+	headers := make([]string, len(columns))
+	for i, col := range columns {
+		headers[i] = col.Header
+	}
+	writeTableRow(&b, widths, headers)
+
+	separators := make([]string, len(columns))
+	for i := range columns {
+		separators[i] = strings.Repeat("-", widths[i])
+	}
+	writeTableRow(&b, widths, separators)
+
+	for _, row := range rows {
+		cells := make([]string, len(columns))
+		for i, col := range columns {
+			cells[i] = col.format(Lookup(row, col.Path))
+		}
+		writeTableRow(&b, widths, cells)
+	}
+
+	return b.String()
+}
+
+// columnWidths measures each column against its header and every cell.
+func columnWidths(columns []Column, rows []map[string]any) []int {
 	widths := make([]int, len(columns))
 	for i, col := range columns {
 		widths[i] = utf8.RuneCountInString(col.Header)
@@ -66,39 +99,18 @@ func RenderTable(columns []Column, rows []map[string]any) string {
 			}
 		}
 	}
+	return widths
+}
 
-	var b strings.Builder
-	writeRow := func(cells []string) {
-		b.WriteString("| ")
-		for i, cell := range cells {
-			b.WriteString(cell)
-			b.WriteString(strings.Repeat(" ", widths[i]-utf8.RuneCountInString(cell)))
-			if i < len(cells)-1 {
-				b.WriteString(" | ")
-			}
+// writeTableRow appends one padded markdown table row.
+func writeTableRow(b *strings.Builder, widths []int, cells []string) {
+	b.WriteString("| ")
+	for i, cell := range cells {
+		b.WriteString(cell)
+		b.WriteString(strings.Repeat(" ", widths[i]-utf8.RuneCountInString(cell)))
+		if i < len(cells)-1 {
+			b.WriteString(" | ")
 		}
-		b.WriteString(" |\n")
 	}
-
-	headers := make([]string, len(columns))
-	for i, col := range columns {
-		headers[i] = col.Header
-	}
-	writeRow(headers)
-
-	separators := make([]string, len(columns))
-	for i := range columns {
-		separators[i] = strings.Repeat("-", widths[i])
-	}
-	writeRow(separators)
-
-	for _, row := range rows {
-		cells := make([]string, len(columns))
-		for i, col := range columns {
-			cells[i] = col.format(Lookup(row, col.Path))
-		}
-		writeRow(cells)
-	}
-
-	return b.String()
+	b.WriteString(" |\n")
 }

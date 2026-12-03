@@ -54,7 +54,7 @@ func TestTicketsExportMarkdown(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
-	if !(strings.Index(out, "Please restart") < strings.Index(out, "Still broken") && strings.Index(out, "Still broken") < strings.Index(out, "Internal diagnosis")) {
+	if strings.Index(out, "Please restart") >= strings.Index(out, "Still broken") || strings.Index(out, "Still broken") >= strings.Index(out, "Internal diagnosis") {
 		t.Errorf("messages not chronological:\n%s", out)
 	}
 }

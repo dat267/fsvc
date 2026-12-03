@@ -40,11 +40,11 @@ func BenchmarkClassifyConversationScan(b *testing.B) {
 	body := ticketListBody(tickets)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, body)
 	})
-	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(latency)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"conversations":[],"meta":{"count":0}}`)
@@ -61,7 +61,7 @@ func BenchmarkClassifyConversationScan(b *testing.B) {
 
 			client := newTestClient(srv.URL)
 			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
+			for range b.N {
 				discardStdout(func() {
 					if err := (&TicketsOverviewCmd{OlderThanDays: olderDays, Page: 1, PerPage: 100}).Run(context.Background(), client); err != nil {
 						b.Fatalf("unexpected error: %v", err)

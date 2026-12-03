@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,7 +45,7 @@ func TestParseTicket_NullResponder(t *testing.T) {
 }
 
 func TestClient_ListTicketsTyped(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"tickets":[{"id":5,"subject":"A","priority":1}],"meta":{"has_next":false}}`))
 	}))
@@ -64,7 +65,7 @@ func TestClient_ListTicketsTyped(t *testing.T) {
 }
 
 func TestClient_LatestConversation(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"conversations":[{"id":9,"user_id":77,"incoming":true,"created_at":"2026-08-01T00:00:00Z"}]}`))
 	}))
@@ -81,7 +82,7 @@ func TestClient_LatestConversation(t *testing.T) {
 }
 
 func TestClient_LatestConversationEmpty(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"conversations":[],"meta":{"count":0}}`))
 	}))
@@ -89,8 +90,8 @@ func TestClient_LatestConversationEmpty(t *testing.T) {
 
 	c := New(ClientConfig{BaseURL: srv.URL, ItildeskSession: "x"})
 	conv, err := c.LatestConversation(context.Background(), 7)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if !errors.Is(err, ErrNoConversation) {
+		t.Fatalf("expected ErrNoConversation, got conv=%+v err=%v", conv, err)
 	}
 	if conv != nil {
 		t.Errorf("expected nil conversation, got %+v", conv)

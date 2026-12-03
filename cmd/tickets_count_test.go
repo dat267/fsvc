@@ -13,7 +13,7 @@ import (
 func TestOverviewAwaitingAgentShowsMessagesSinceMyLastReply(t *testing.T) {
 	setNow(t, time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC))
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"tickets":[{"id":10,"subject":"Needs reply","responder_id":7,"created_at":"2026-08-01T00:00:00Z"}],"meta":{"has_next":false}}`)
 	})
 	mux.HandleFunc("/api/_/tickets/10/conversations", func(w http.ResponseWriter, r *http.Request) {

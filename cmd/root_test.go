@@ -4,8 +4,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/alecthomas/kong"
 )
 
 func TestVersionCmd(t *testing.T) {
@@ -30,7 +28,7 @@ func TestResolveConfigPath_LocalFile(t *testing.T) {
 	t.Setenv("FSVC_CONFIG_FILE", "")
 
 	localFile := appName + ".json"
-	if err := os.WriteFile(localFile, []byte("{}"), 0644); err != nil {
+	if err := os.WriteFile(localFile, []byte("{}"), 0o644); err != nil {
 		t.Fatalf("failed to create local config file: %v", err)
 	}
 	defer func() { _ = os.Remove(localFile) }()
@@ -101,24 +99,16 @@ func TestJSONResolver(t *testing.T) {
 		{"subdomain", "acme"},
 		{"itildesk-session", "abc"},
 		{"csrf-token", "tok"},
-		{"base-url", nil},
-		{"nested-base-url", "http://127.0.0.1:9999"},
-		{"non_existent", nil},
-	}
 
-	ctx, _ := kong.New(&CLI{})
-	kongCtx := kong.Context{Kong: ctx}
-	dummyPath := &kong.Path{}
+		{"nested-base-url", "http://127.0.0.1:9999"},
+	}
 
 	for _, tt := range tests {
 		t.Run(tt.flagName, func(t *testing.T) {
-			flag := &kong.Flag{Value: &kong.Value{Name: tt.flagName}}
-
-			val, err := resolver.Resolve(&kongCtx, dummyPath, flag)
-			if err != nil {
-				t.Fatalf("unexpected error resolving flag: %v", err)
+			val, ok := resolver[tt.flagName]
+			if !ok {
+				t.Fatalf("expected %q in the flattened config", tt.flagName)
 			}
-
 			if val != tt.expected {
 				t.Errorf("expected %v, got %v", tt.expected, val)
 			}

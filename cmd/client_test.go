@@ -19,7 +19,7 @@ func TestClient_Get(t *testing.T) {
 		gotPath = r.URL.Path
 		gotQuery = r.URL.Query()
 		gotCookie = r.Header.Get("Cookie")
-		gotCSRF = r.Header.Get("X-CSRF-Token")
+		gotCSRF = r.Header.Get("X-Csrf-Token")
 		w.Header().Set("Set-Cookie", "_itildesk_session=rotated123")
 		_, _ = fmt.Fprint(w, `{"ok":true}`)
 	}))
@@ -97,7 +97,7 @@ func TestClient_MissingConfig(t *testing.T) {
 }
 
 func TestClient_Unauthorized(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = fmt.Fprint(w, `{"errors":[]}`)
 	}))
@@ -111,7 +111,7 @@ func TestClient_Unauthorized(t *testing.T) {
 }
 
 func TestClient_Non2xx(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = fmt.Fprint(w, `{"errors":["nope"]}`)
 	}))
@@ -135,7 +135,7 @@ func TestClient_Put(t *testing.T) {
 		gotContentType = r.Header.Get("Content-Type")
 		gotBody = make([]byte, r.ContentLength)
 		_, _ = r.Body.Read(gotBody)
-		w.Header().Set("X-CSRF-Token", "newtok")
+		w.Header().Set("X-Csrf-Token", "newtok")
 		_, _ = fmt.Fprint(w, `{"ticket":{}}`)
 	}))
 	defer srv.Close()

@@ -3,6 +3,15 @@ package cmd
 
 import "time"
 
+// Time-of-day arithmetic the business-day helpers share.
+const (
+	// minutesPerHour and minutesPerDay convert clock times to days.
+	minutesPerHour = 60
+	minutesPerDay  = 24 * minutesPerHour
+	// quarterHourMinutes is the rounding step for planned dates.
+	quarterHourMinutes = 15
+)
+
 // NowInTZAt converts t to the given IANA location, returning t unchanged when
 // loc is empty or invalid. time.LoadLocation caches locations internally, so
 // repeated calls are cheap.
@@ -32,14 +41,14 @@ func AddBusinessDays(t time.Time, n int) time.Time {
 // :30, :45) in t's own location. Times already exactly on a boundary are
 // returned unchanged.
 func roundUpQuarterHour(t time.Time) time.Time {
-	h, m, s := t.Clock()
-	total := h*60 + m
-	if s != 0 || total%15 != 0 {
-		total = (total/15 + 1) * 15
+	h, m, sec := t.Clock()
+	total := h*minutesPerHour + m
+	if sec != 0 || total%quarterHourMinutes != 0 {
+		total = (total/quarterHourMinutes + 1) * quarterHourMinutes
 	}
 	// time.Date normalizes overflow (60 minutes, 24 hours) into the next
 	// hour/day, which handles rollover cases like 23:59:59 -> 00:00:00.
-	return time.Date(t.Year(), t.Month(), t.Day(), total/60, total%60, 0, 0, t.Location())
+	return time.Date(t.Year(), t.Month(), t.Day(), total/minutesPerHour, total%minutesPerHour, 0, 0, t.Location())
 }
 
 // BusinessDaysBetween returns the number of weekdays between from and to,
@@ -66,11 +75,11 @@ func BusinessDaysBetween(from, to time.Time) float64 {
 	// The start day is partially elapsed; the end day is partially complete.
 	fracFrom := 0.0
 	if isWeekday(from) {
-		fracFrom = from.Sub(start).Minutes() / 1440
+		fracFrom = from.Sub(start).Minutes() / minutesPerDay
 	}
 	fracTo := 0.0
 	if isWeekday(to) {
-		fracTo = to.Sub(end).Minutes() / 1440
+		fracTo = to.Sub(end).Minutes() / minutesPerDay
 	}
 	return full - fracFrom + fracTo
 }

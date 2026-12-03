@@ -1,6 +1,10 @@
+// Package main e2e tests build the CLI and drive it as a subprocess against a
+// mock API, covering the full path a user hits.
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -32,19 +36,25 @@ func TestMain(m *testing.M) {
 	tmp, err := os.MkdirTemp("", "fsvc-e2e")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e temp dir: %v\n", err)
-		os.Exit(1)
 	}
-	defer os.RemoveAll(tmp)
+	code := buildAndRun(m, tmp)
+	if err := os.RemoveAll(tmp); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e cleanup: %v\n", err)
+	}
+	os.Exit(code)
+}
 
-	bin := filepath.Join(tmp, "fsvc"+exeSuffix())
-	build, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput()
+// buildAndRun builds the CLI into dir and runs the test binary, returning its
+// exit code. It must not call os.Exit: TestMain removes dir afterwards.
+func buildAndRun(m *testing.M, dir string) int {
+	bin := filepath.Join(dir, "fsvc"+exeSuffix())
+	build, err := exec.CommandContext(context.Background(), "go", "build", "-o", bin, ".").CombinedOutput()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e build failed: %v\n%s\n", err, build)
-		os.Exit(1)
+		return 1
 	}
 	fsvcBin = bin
-
-	os.Exit(m.Run())
+	return m.Run()
 }
 
 func exeSuffix() string {
@@ -67,13 +77,14 @@ func runFsvc(t *testing.T, env []string, args ...string) (string, int) {
 		}
 		inherited = append(inherited, kv)
 	}
+	inherited = append(inherited, env...)
 
-	cmd := exec.Command(fsvcBin, args...)
-	cmd.Env = append(inherited, env...)
+	cmd := exec.CommandContext(t.Context(), fsvcBin, args...)
+	cmd.Env = inherited
 	out, err := cmd.CombinedOutput()
 	code := 0
-	if exit, ok := err.(*exec.ExitError); ok {
-		code = exit.ExitCode()
+	if exitErr, isExit := errors.AsType[*exec.ExitError](err); isExit {
+		code = exitErr.ExitCode()
 	} else if err != nil {
 		t.Fatalf("running fsvc: %v", err)
 	}
@@ -106,11 +117,11 @@ func newMockAPI(t *testing.T) *httptest.Server {
 // what `fsvc version` prints.
 func TestE2E_VersionLdflags(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "fsvc"+exeSuffix())
-	build, err := exec.Command("go", "build", "-ldflags=-X main.version=v9.9.9-test", "-o", bin, ".").CombinedOutput()
+	build, err := exec.CommandContext(t.Context(), "go", "build", "-ldflags=-X main.version=v9.9.9-test", "-o", bin, ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("build: %v\n%s", err, build)
 	}
-	out, err := exec.Command(bin, "version").CombinedOutput()
+	out, err := exec.CommandContext(t.Context(), bin, "version").CombinedOutput()
 	if err != nil {
 		t.Fatalf("version: %v\n%s", err, out)
 	}
@@ -151,7 +162,7 @@ func TestE2E_SessionFileConfig(t *testing.T) {
 	srv := newMockAPI(t)
 	cfgPath := filepath.Join(t.TempDir(), "fsvc.json")
 	cfg := fmt.Sprintf("{\n  \"base-url\": %q,\n  \"itildesk-session\": \"cookie-value\"\n}\n", srv.URL)
-	if err := os.WriteFile(cfgPath, []byte(cfg), 0644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 

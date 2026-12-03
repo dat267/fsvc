@@ -77,7 +77,7 @@ func TestConfigShowCmd_RedactsSecrets(t *testing.T) {
 // secret that the redactor never got a chance to see.
 func TestConfigShowCmd_RejectsUnparseableFile(t *testing.T) {
 	app := setupTestApp(t)
-	if err := os.WriteFile(app.CfgPath(), []byte("{ itildesk-session: leaked-cookie\n"), 0644); err != nil {
+	if err := os.WriteFile(app.CfgPath(), []byte("{ itildesk-session: leaked-cookie\n"), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
@@ -248,7 +248,7 @@ func TestConfigPathCmd(t *testing.T) {
 		t.Errorf("expected the missing path to be reported, got:\n%s", out)
 	}
 
-	if err := os.WriteFile(app.CfgPath(), []byte("{}\n"), 0644); err != nil {
+	if err := os.WriteFile(app.CfgPath(), []byte("{}\n"), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 	out = captureStdout(t, func() {
@@ -273,7 +273,7 @@ func TestConfigClassesMatchCLIFlags(t *testing.T) {
 	cliValue := reflect.ValueOf(&cli).Elem()
 
 	seen := map[string]bool{}
-	for _, flag := range parser.Model.Node.Flags {
+	for _, flag := range parser.Model.Flags {
 		// config-file is how the file is located and help is kong's own flag;
 		// neither is a setting to store.
 		if flag.Name == "config-file" || flag.Name == "help" {
@@ -312,7 +312,7 @@ func hasSecretTag(t *testing.T, cliValue reflect.Value, flag *kong.Flag) bool {
 	}
 	want := flag.Target.Addr().Pointer()
 	cliType := cliValue.Type()
-	for i := 0; i < cliType.NumField(); i++ {
+	for i := range cliType.NumField() {
 		field := cliValue.Field(i)
 		if field.CanAddr() && field.Addr().Pointer() == want {
 			_, tagged := cliType.Field(i).Tag.Lookup("secret")

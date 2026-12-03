@@ -3,8 +3,10 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,6 +15,16 @@ import (
 	"unicode/utf8"
 )
 
+// Table width and page-size limits shared by the overview tables and exports.
+const (
+	// subjectColumnWidth is the rune budget for a ticket subject in a table.
+	subjectColumnWidth = 40
+	// ellipsisWidth is the rune cost of the truncation marker, so a truncated
+	// subject still fits the column budget.
+	ellipsisWidth = 3
+)
+
+// TicketsCmdGroup is the parent command for ticket operations.
 type TicketsCmdGroup struct {
 	Export         TicketsExportCmd         `cmd:"" help:"Export your unresolved tickets and recent conversations for AI triage"`
 	Overview       TicketsOverviewCmd       `cmd:"" help:"Overview of your unresolved tickets: awaiting agent, waiting on customer"`
@@ -20,6 +32,7 @@ type TicketsCmdGroup struct {
 	PushEndDates   TicketsPushEndDatesCmd   `cmd:"" help:"Update planned_end_date to now + N business days on your unresolved tickets"`
 }
 
+// TicketsOverviewCmd lists unresolved tickets split by who owes the next reply.
 type TicketsOverviewCmd struct {
 	OlderThanDays     float64 `help:"Business days waiting on the customer before flagging for follow-up/resolution" default:"2"`
 	IncludeUnassigned bool    `name:"include-unassigned" help:"Also list unassigned tickets (not your queue; costs one extra request)"`
@@ -52,53 +65,21 @@ func toCatTickets(tickets []Ticket) []catTicket {
 	return out
 }
 
+// Run prints the overview tables for the operator's queue.
 func (c *TicketsOverviewCmd) Run(ctx context.Context, client *Client) error {
 	now := nowInTZ()
 
-	// Targeted queries instead of scanning every unresolved ticket:
-	//   1. self-assigned unresolved tickets (responder_id = 0) — the set that
-	//      needs the expensive per-ticket conversation scan
-	//   2. unassigned unresolved tickets (responder_id = -1), only when asked
-	//      for: they are not the operator's queue, and skipping the view saves
-	//      a request
-	var unassigned, myTickets []Ticket
-	queryMode := c.QueryJSON != "" || c.Filter != 0
-
-	switch {
-	case queryMode:
-		var err error
-		myTickets, err = TicketQuery{PerPage: c.PerPage, QueryJSON: c.QueryJSON, Filter: c.Filter}.List(ctx, client, c.Page)
-		if err != nil {
-			return err
-		}
-	case c.IncludeUnassigned:
-		var wg sync.WaitGroup
-		var errUn, errMy error
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			unassigned, errUn = UnassignedTickets(c.PerPage).List(ctx, client, c.Page)
-		}()
-		go func() {
-			defer wg.Done()
-			myTickets, errMy = SelfAssignedTickets(c.PerPage).List(ctx, client, c.Page)
-		}()
-		wg.Wait()
-		if errUn != nil {
-			return errUn
-		}
-		if errMy != nil {
-			return errMy
-		}
-	default:
-		var err error
-		myTickets, err = SelfAssignedTickets(c.PerPage).List(ctx, client, c.Page)
-		if err != nil {
-			return err
-		}
+	match, err := compileAwaitingAgentRegex()
+	if err != nil {
+		return err
 	}
 
-	staleAgent, awaitingCustomer, err := classifyTickets(ctx, client, myTickets, c.OlderThanDays, now)
+	myTickets, unassigned, err := c.fetchTickets(ctx, client)
+	if err != nil {
+		return err
+	}
+
+	staleAgent, awaitingCustomer, err := classifyTickets(ctx, client, myTickets, c.OlderThanDays, now, match)
 	if err != nil {
 		return err
 	}
@@ -127,16 +108,7 @@ func (c *TicketsOverviewCmd) Run(ctx context.Context, client *Client) error {
 		return awaitingCustomer[i].lastMsgAt.Before(awaitingCustomer[j].lastMsgAt)
 	})
 
-	switch {
-	case !c.IncludeUnassigned:
-		fmt.Printf("Scanned %d unresolved tickets (%d self-assigned)\n\n", len(myTickets), len(myTickets))
-	case unassigned == nil:
-		// Query mode: the unassigned bucket came out of the same set.
-		fmt.Printf("Scanned %d unresolved tickets (%d self-assigned, %d unassigned)\n\n", len(myTickets), len(myTickets)-len(unassignedCat), len(unassignedCat))
-	default:
-		fmt.Printf("Scanned %d unresolved tickets (%d self-assigned, %d unassigned)\n\n", len(unassignedCat)+len(myTickets), len(myTickets), len(unassignedCat))
-	}
-
+	c.printSummary(len(myTickets), len(unassignedCat), unassigned)
 	if c.IncludeUnassigned {
 		fmt.Printf("## Unassigned (%d)\n\n", len(unassignedCat))
 		printCatTable(unassignedCat, client)
@@ -144,19 +116,94 @@ func (c *TicketsOverviewCmd) Run(ctx context.Context, client *Client) error {
 	}
 	fmt.Printf("## Waiting on customer > %g business days — follow up or resolve (%d)\n\n", c.OlderThanDays, len(staleAgent))
 	printCatTable(staleAgent, client)
-	fmt.Printf("\n## Last reply from someone else, awaiting agent (%d)\n\n", len(awaitingCustomer))
+	fmt.Printf("\n%s (%d)\n\n", awaitingAgentHeading(), len(awaitingCustomer))
 	printAwaitingAgentTable(awaitingCustomer, client)
 	return nil
+}
+
+// fetchTickets runs the targeted list queries behind the overview. It returns
+// the self-assigned queue and, when --include-unassigned is set, the separate
+// unassigned list (nil in query mode, where both buckets come from one set).
+func (c *TicketsOverviewCmd) fetchTickets(ctx context.Context, client *Client) ([]Ticket, []Ticket, error) {
+	var mine, unassigned []Ticket
+	var err error
+	switch {
+	case c.QueryJSON != "" || c.Filter != 0:
+		query := TicketQuery{PerPage: c.PerPage, QueryJSON: c.QueryJSON, Filter: c.Filter}
+		mine, err := query.List(ctx, client, c.Page)
+		return mine, nil, err
+	case c.IncludeUnassigned:
+		var unassignedErr error
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			unassigned, unassignedErr = UnassignedTickets(c.PerPage).List(ctx, client, c.Page)
+		})
+		wg.Go(func() {
+			mine, err = SelfAssignedTickets(c.PerPage).List(ctx, client, c.Page)
+		})
+		wg.Wait()
+		if err != nil {
+			return nil, nil, err
+		}
+		return mine, unassigned, unassignedErr
+	default:
+		mine, err := SelfAssignedTickets(c.PerPage).List(ctx, client, c.Page)
+		return mine, nil, err
+	}
+}
+
+// printSummary reports how many tickets the scan covered. unassigned is the
+// separate unassigned list: nil means both buckets came from one query.
+func (c *TicketsOverviewCmd) printSummary(mine, unassignedCount int, unassigned []Ticket) {
+	switch {
+	case !c.IncludeUnassigned:
+		fmt.Printf("Scanned %d unresolved tickets (%d self-assigned)\n\n", mine, mine)
+	case unassigned == nil:
+		fmt.Printf("Scanned %d unresolved tickets (%d self-assigned, %d unassigned)\n\n", mine, mine-unassignedCount, unassignedCount)
+	default:
+		fmt.Printf("Scanned %d unresolved tickets (%d self-assigned, %d unassigned)\n\n", unassignedCount+mine, mine, unassignedCount)
+	}
+}
+
+// promoteByMatch reports whether the latest comment moves a ticket into the
+// awaiting-agent list regardless of who wrote it.
+func promoteByMatch(cat Category, match *regexp.Regexp, lastText string) bool {
+	if match == nil || cat == CategoryCustomer || cat == CategoryUnassigned {
+		return false
+	}
+	return match.MatchString(lastText)
+}
+
+// awaitingAgentHeading names the awaiting-agent table, mentioning the pattern
+// when one is configured, since the list then holds tickets the responder
+// answered last.
+func awaitingAgentHeading() string {
+	if awaitingAgentRegex == "" {
+		return "## Last reply from someone else, awaiting agent"
+	}
+	return fmt.Sprintf("## Awaiting agent: last comment matches %q", awaitingAgentRegex)
+}
+
+// compileAwaitingAgentRegex compiles the configured awaiting-agent pattern,
+// reporting a nil matcher when none is set.
+func compileAwaitingAgentRegex() (*regexp.Regexp, error) {
+	if awaitingAgentRegex == "" {
+		return nil, nil
+	}
+	match, err := regexp.Compile(awaitingAgentRegex)
+	if err != nil {
+		return nil, fmt.Errorf("--awaiting-agent-regex %q: %w", awaitingAgentRegex, err)
+	}
+	return match, nil
 }
 
 // classifyTickets assigns each ticket to a category using a bounded worker
 // pool. The conversation fetch per ticket is the slow part and runs
 // concurrently; results are collected under a mutex.
-func classifyTickets(ctx context.Context, client *Client, tickets []Ticket, olderThanDays float64, now time.Time) (staleAgent, awaitingCustomer []catTicket, _ error) {
+func classifyTickets(ctx context.Context, client *Client, tickets []Ticket, olderThanDays float64, now time.Time, match *regexp.Regexp) ([]catTicket, []catTicket, error) {
 	if len(tickets) == 0 {
 		return nil, nil, nil
 	}
-	workers := poolSize(len(tickets))
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -167,78 +214,111 @@ func classifyTickets(ctx context.Context, client *Client, tickets []Ticket, olde
 	}
 	close(work)
 
-	var (
-		wg       sync.WaitGroup
-		mu       sync.Mutex
-		firstErr error
-		errOnce  sync.Once
-	)
-
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	var scan ticketScan
+	var wg sync.WaitGroup
+	for range poolSize(len(tickets)) {
+		wg.Go(func() {
 			for t := range work {
 				if ctx.Err() != nil {
 					return
 				}
-				entry, kind, err := classifyTicket(ctx, client, t, olderThanDays, now)
+				entry, kind, err := classifyTicket(ctx, client, t, olderThanDays, now, match)
 				if err != nil {
-					errOnce.Do(func() {
-						firstErr = err
-						cancel()
-					})
+					scan.fail(cancel, err)
 					return
 				}
-				mu.Lock()
-				switch kind {
-				case CategoryStaleAgent:
-					staleAgent = append(staleAgent, entry)
-				case CategoryCustomer:
-					awaitingCustomer = append(awaitingCustomer, entry)
-				}
-				mu.Unlock()
+				scan.add(kind, entry)
 			}
-		}()
+		})
 	}
-
 	wg.Wait()
 
-	if firstErr != nil {
-		return nil, nil, firstErr
+	if err := scan.err(); err != nil {
+		return nil, nil, err
 	}
-	return staleAgent, awaitingCustomer, nil
+	return scan.staleAgent, scan.awaitingCustomer, nil
 }
 
-// classifyTicket decides which category a single ticket belongs to.
-func classifyTicket(ctx context.Context, client *Client, t Ticket, olderThanDays float64, now time.Time) (catTicket, Category, error) {
-	entry := catTicket{id: t.ID, ticket: t}
+// ticketScan collects the classification results and the first error.
+type ticketScan struct {
+	mu               sync.Mutex
+	staleAgent       []catTicket
+	awaitingCustomer []catTicket
+	firstErr         error
+	errOnce          sync.Once
+}
 
-	latest, err := client.LatestConversation(ctx, t.ID)
-	if err != nil {
-		return entry, CategoryNone, fmt.Errorf("ticket %d: %w", t.ID, err)
+// add records one classified ticket under its category.
+func (s *ticketScan) add(kind Category, entry catTicket) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch kind {
+	case CategoryStaleAgent:
+		s.staleAgent = append(s.staleAgent, entry)
+	case CategoryCustomer:
+		s.awaitingCustomer = append(s.awaitingCustomer, entry)
+	case CategoryNone, CategoryUnassigned:
+		// Not reported by this scan.
 	}
+}
+
+// fail records the first error and cancels the remaining work.
+func (s *ticketScan) fail(cancel context.CancelFunc, err error) {
+	s.errOnce.Do(func() {
+		s.mu.Lock()
+		s.firstErr = err
+		s.mu.Unlock()
+		cancel()
+	})
+}
+
+// err returns the first error the scan hit, if any.
+func (s *ticketScan) err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.firstErr
+}
+
+// classifyTicket decides which category a single ticket belongs to. A last
+// message that matches match promotes the ticket to awaiting agent even when
+// the responder wrote it.
+func classifyTicket(ctx context.Context, client *Client, t Ticket, olderThanDays float64, now time.Time, match *regexp.Regexp) (catTicket, Category, error) {
+	entry := catTicket{id: t.ID, ticket: t}
 
 	lastMsg := time.Time{}
 	var lastUserID int64
-	if latest != nil {
+	var lastText string
+	latest, err := client.LatestConversation(ctx, t.ID)
+	switch {
+	case err == nil:
 		lastMsg = latest.CreatedAt
 		lastUserID = latest.UserID
+		lastText = latest.Text()
+	case errors.Is(err, ErrNoConversation):
+		// Ticket with no messages: Classify falls back to its creation time.
+	default:
+		return entry, CategoryNone, fmt.Errorf("ticket %d: %w", t.ID, err)
 	}
 
 	cat := Classify(t.ResponderID, lastMsg, lastUserID, t.CreatedAt, olderThanDays, now)
-	if cat == CategoryCustomer {
+	// Only a ticket with a responder can await one, so unassigned stays out.
+	if promoteByMatch(cat, match, lastText) {
+		cat = CategoryCustomer
+	}
+	switch cat {
+	case CategoryCustomer:
 		entry.lastMsgAt = lastMsg
 		count, err := client.MessagesSinceLastReply(ctx, t.ID, *t.ResponderID)
 		if err != nil {
 			return entry, CategoryNone, fmt.Errorf("ticket %d message count: %w", t.ID, err)
 		}
 		entry.messagesSinceOwn = count
-	} else if cat == CategoryStaleAgent {
+	case CategoryStaleAgent:
 		entry.lastMsgAt = lastMsg
 		if lastMsg.IsZero() {
 			entry.lastMsgAt = t.CreatedAt
 		}
+	case CategoryNone, CategoryUnassigned:
 	}
 	return entry, cat, nil
 }
@@ -256,7 +336,7 @@ func printAwaitingAgentTable(entries []catTicket, client *Client) {
 			ref = e.ticket.CreatedAt
 		}
 		rows[i] = map[string]any{
-			"subject":  truncate(e.ticket.Subject, 40),
+			"subject":  truncate(e.ticket.Subject, subjectColumnWidth),
 			"link":     fmt.Sprintf("%s/a/tickets/%d", client.BaseURL(), e.id),
 			"days":     fmt.Sprintf("%.1f", BusinessDaysBetween(ref, nowInTZ())),
 			"messages": e.messagesSinceOwn,
@@ -277,7 +357,7 @@ func printCatTable(entries []catTicket, client *Client) {
 			ref = e.ticket.CreatedAt
 		}
 		rows[i] = map[string]any{
-			"subject": truncate(e.ticket.Subject, 40),
+			"subject": truncate(e.ticket.Subject, subjectColumnWidth),
 			"link":    fmt.Sprintf("%s/a/tickets/%d", client.BaseURL(), e.id),
 			"days":    fmt.Sprintf("%.1f", BusinessDaysBetween(ref, nowInTZ())),
 		}
@@ -285,11 +365,11 @@ func printCatTable(entries []catTicket, client *Client) {
 	fmt.Print(RenderTable(classifyColumns, rows))
 }
 
-func truncate(s string, max int) string {
-	if max <= 3 || utf8.RuneCountInString(s) <= max {
+func truncate(s string, limit int) string {
+	if limit <= ellipsisWidth || utf8.RuneCountInString(s) <= limit {
 		return s
 	}
-	targetRunes := max - 3
+	targetRunes := limit - ellipsisWidth
 	count := 0
 	for idx := range s {
 		if count == targetRunes {
@@ -311,17 +391,21 @@ type pendingChange struct {
 func confirmApply(n int) bool {
 	fmt.Printf("\nApply %d changes? [y/N] ", n)
 	var answer string
-	_, _ = fmt.Scanln(&answer)
+	if _, err := fmt.Scanln(&answer); err != nil {
+		return false
+	}
 	return strings.ToLower(answer) == "y"
 }
 
 // ---- fill-start-dates -------------------------------------------------------
 
+// TicketsFillStartDatesCmd backfills planned_start_date from created_at.
 type TicketsFillStartDatesCmd struct {
 	Yes     bool `help:"Skip confirmation prompt" name:"yes" short:"y"`
-	PerPage int  `help:"Tickets per page" default:"100"`
+	PerPage int  `help:"Tickets per page" default:"100"` // matches defaultPerPage
 }
 
+// Run previews the backfill, then applies it after confirmation.
 func (c *TicketsFillStartDatesCmd) Run(ctx context.Context, client *Client) error {
 	var changes []pendingChange
 
@@ -350,13 +434,15 @@ func (c *TicketsFillStartDatesCmd) Run(ctx context.Context, client *Client) erro
 
 // ---- push-end-dates ---------------------------------------------------------
 
+// TicketsPushEndDatesCmd sets planned_end_date from each ticket's last message.
 type TicketsPushEndDatesCmd struct {
 	Yes        bool `help:"Skip confirmation prompt" name:"yes" short:"y"`
 	Days       int  `arg:"" help:"Business days after the ticket's last message to set as planned end date" default:"3"`
 	TargetHour int  `help:"Hour of day (0-23) to land on; earlier targets are clamped forward" default:"17"`
-	PerPage    int  `help:"Tickets per page" default:"100"`
+	PerPage    int  `help:"Tickets per page" default:"100"` // matches defaultPerPage
 }
 
+// Run previews the shifted end dates, then applies them after confirmation.
 func (c *TicketsPushEndDatesCmd) Run(ctx context.Context, client *Client) error {
 	list, err := SelfAssignedTickets(c.PerPage).List(ctx, client, 1)
 	if err != nil {
@@ -437,23 +523,21 @@ func latestMessageTimes(ctx context.Context, client *Client, tickets []Ticket) (
 		errOnce  sync.Once
 	)
 
-	for i := 0; i < poolSize(len(tickets)); i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range poolSize(len(tickets)) {
+		wg.Go(func() {
 			for t := range work {
 				if ctx.Err() != nil {
 					return
 				}
 				latest, err := client.LatestConversation(ctx, t.ID)
-				if err != nil {
+				if err != nil && !errors.Is(err, ErrNoConversation) {
 					errOnce.Do(func() {
 						firstErr = fmt.Errorf("ticket %d conversations: %w", t.ID, err)
 						cancel()
 					})
 					return
 				}
-				var at time.Time
+				at := time.Time{}
 				if latest != nil {
 					at = latest.CreatedAt
 				}
@@ -461,7 +545,7 @@ func latestMessageTimes(ctx context.Context, client *Client, tickets []Ticket) (
 				times[t.ID] = at
 				mu.Unlock()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -533,6 +617,15 @@ func UnassignedTickets(perPage int) TicketQuery {
 	return TicketQuery{PerPage: perPage, View: viewUnassigned}
 }
 
+// List fetches every page of the query starting at startPage.
+func (q TicketQuery) List(ctx context.Context, client *Client, startPage int) ([]Ticket, error) {
+	base, err := q.baseQuery()
+	if err != nil {
+		return nil, err
+	}
+	return paginateTickets(ctx, client, base, startPage)
+}
+
 // baseQuery builds the request params (everything except page). Exactly one
 // source wins: query-json, then filter, then the named view.
 func (q TicketQuery) baseQuery() (url.Values, error) {
@@ -552,7 +645,10 @@ func (q TicketQuery) baseQuery() (url.Values, error) {
 				v.Set(k, s)
 				continue
 			}
-			b, _ := json.Marshal(val)
+			b, err := json.Marshal(val)
+			if err != nil {
+				return nil, fmt.Errorf("invalid --query-json value for %q: %w", k, err)
+			}
 			v.Set(k, string(b))
 		}
 	case q.Filter != 0:
@@ -561,15 +657,6 @@ func (q TicketQuery) baseQuery() (url.Values, error) {
 		v.Set("query_hash", string(q.View))
 	}
 	return v, nil
-}
-
-// List fetches every page of the query starting at startPage.
-func (q TicketQuery) List(ctx context.Context, client *Client, startPage int) ([]Ticket, error) {
-	base, err := q.baseQuery()
-	if err != nil {
-		return nil, err
-	}
-	return paginateTickets(ctx, client, base, startPage)
 }
 
 // paginateTickets walks every page of a tickets query, appending results until
@@ -648,10 +735,8 @@ func (cs ChangeSet) Apply(ctx context.Context, client *Client) error {
 		firstErr error
 		errOnce  sync.Once
 	)
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			for idx := range work {
 				ch := cs[idx]
 				path := fmt.Sprintf("tickets/%d", ch.id)
@@ -663,7 +748,7 @@ func (cs ChangeSet) Apply(ctx context.Context, client *Client) error {
 				fmt.Printf("OK: ticket %d\n", ch.id)
 				mu.Unlock()
 			}
-		}()
+		})
 	}
 	for i := range cs {
 		work <- i

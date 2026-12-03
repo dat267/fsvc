@@ -51,17 +51,17 @@ func TestTicketsOverviewCmd(t *testing.T) {
 	})
 	// Ticket 10100: assigned, latest conversation from the responder (3100),
 	// July 31 2026 (4 days ago) -> stale, awaiting customer
-	mux.HandleFunc("/api/_/tickets/10100/conversations", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets/10100/conversations", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"conversations":[{"id":1,"incoming":false,"created_at":"2026-07-31T00:00:00Z","user_id":3100,"body_text":"."}],"meta":{"count":1}}`)
 	})
 	// Ticket 10101: assigned, latest conversation from someone else (2), today
-	mux.HandleFunc("/api/_/tickets/10101/conversations", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets/10101/conversations", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"conversations":[{"id":2,"incoming":true,"created_at":"2026-08-04T00:00:00Z","user_id":2,"body_text":"."}],"meta":{"count":1}}`)
 	})
 	// Any other ticket (e.g. 10104): no conversations
-	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"conversations":[],"meta":{"count":0}}`)
 	})
@@ -103,7 +103,7 @@ func TestTicketsOverviewCmd_QueryJSON(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(loadFixture(t, "tickets.json"))
 	})
-	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"conversations":[],"meta":{"count":0}}`)
 	})
@@ -134,12 +134,12 @@ func TestTicketsOverviewCmd_QueryJSON(t *testing.T) {
 func TestTicketsOverviewCmd_CustomFilterSingleFetch(t *testing.T) {
 	fetchCount := 0
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, _ *http.Request) {
 		fetchCount++
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(loadFixture(t, "tickets.json"))
 	})
-	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"conversations":[],"meta":{"count":0}}`)
 	})
@@ -177,7 +177,7 @@ func TestTicketsOverviewCmd_Pagination(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"tickets":[{"id":99992,"subject":"Page 2 ticket","group_id":1,"responder_id":99,"priority":2,"status":2,"created_at":"2026-07-02T00:00:00Z"}],"meta":{"has_next":false}}`)
 		}
 	})
-	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"conversations":[],"meta":{"count":0}}`)
 	})
@@ -207,7 +207,7 @@ func TestTicketsFillStartDatesCmd(t *testing.T) {
 	var putMu sync.Mutex
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"tickets":[{"id":10,"planned_start_date":null,"created_at":"2026-08-01T12:07:30Z"},{"id":20,"planned_start_date":"2025-01-01T00:00:00Z","created_at":"2026-08-01T12:00:00Z"}],"meta":{"has_next":false}}`)
 	})
@@ -258,7 +258,7 @@ func pushEndFixture(t *testing.T, ticketsJSON string, lastMsg map[int64]string) 
 	)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, ticketsJSON)
 	})
@@ -296,7 +296,7 @@ func pushEndFixture(t *testing.T, ticketsJSON string, lastMsg map[int64]string) 
 // target hour, in the account's offset.
 func TestTicketsPushEndDatesCmd_TargetsLastMessage(t *testing.T) {
 	setNow(t, time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC))
-	setTimeZone(t, "")
+	clearTimeZone(t)
 
 	srv, puts := pushEndFixture(t,
 		`{"tickets":[{"id":10,"planned_end_date":null,"created_at":"2026-09-01T10:00:00+04:00"}],"meta":{"has_next":false}}`,
@@ -323,7 +323,7 @@ func TestTicketsPushEndDatesCmd_TargetsLastMessage(t *testing.T) {
 // Each ticket counts from its own last message, so the targets differ.
 func TestTicketsPushEndDatesCmd_TargetsEachTicketSeparately(t *testing.T) {
 	setNow(t, time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC))
-	setTimeZone(t, "")
+	clearTimeZone(t)
 
 	srv, puts := pushEndFixture(t,
 		`{"tickets":[{"id":10,"planned_end_date":null,"created_at":"2026-09-01T10:00:00+04:00"},{"id":20,"planned_end_date":null,"created_at":"2026-09-01T10:00:00+04:00"}],"meta":{"has_next":false}}`,
@@ -358,7 +358,7 @@ func TestTicketsPushEndDatesCmd_TargetsEachTicketSeparately(t *testing.T) {
 
 func TestTicketsPushEndDatesCmd_SkipsTicketsAlreadyAtTheTarget(t *testing.T) {
 	setNow(t, time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC))
-	setTimeZone(t, "")
+	clearTimeZone(t)
 
 	srv, puts := pushEndFixture(t,
 		`{"tickets":[{"id":10,"planned_end_date":"2026-09-16T17:00:00+04:00","created_at":"2026-09-01T10:00:00+04:00"}],"meta":{"has_next":false}}`,
@@ -382,7 +382,7 @@ func TestTicketsPushEndDatesCmd_SkipsTicketsAlreadyAtTheTarget(t *testing.T) {
 // A ticket with no messages counts from created_at, like the PS helper.
 func TestTicketsPushEndDatesCmd_FallsBackToCreatedAt(t *testing.T) {
 	setNow(t, time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC))
-	setTimeZone(t, "")
+	clearTimeZone(t)
 
 	srv, puts := pushEndFixture(t,
 		`{"tickets":[{"id":10,"planned_end_date":null,"created_at":"2026-09-11T09:00:00+04:00"}],"meta":{"has_next":false}}`,
@@ -537,7 +537,7 @@ func TestChangeSetApply(t *testing.T) {
 
 func TestChangeSetApply_ReportsError(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/_/tickets/10", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets/10", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = fmt.Fprint(w, `{"errors":["boom"]}`)
 	})
@@ -598,7 +598,7 @@ func overviewFixture(t *testing.T) (*httptest.Server, *int) {
 		}
 		_, _ = fmt.Fprint(w, `{"tickets":[{"id":10100,"subject":"Mine one","priority":2,"status":2,"responder_id":3100,"created_at":"2026-07-29T16:42:48+04:00"},{"id":10101,"subject":"Mine two","priority":1,"status":4,"responder_id":3101,"created_at":"2026-07-28T10:00:00+04:00"}],"meta":{"has_next":false}}`)
 	})
-	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/_/tickets/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"conversations":[],"meta":{"count":0}}`)
 	})

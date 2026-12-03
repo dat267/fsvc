@@ -28,16 +28,20 @@ type CLI struct {
 	BaseURL         string          `help:"Override API base URL (hidden; inferred from subdomain)" hidden:"" env:"FSVC_BASE_URL"`
 	TimeZone        string          `help:"Timezone for business-day calculations (e.g. Europe/London)" env:"FSVC_TZ"`
 	Concurrency     int             `help:"Max in-flight requests for concurrent phases" default:"8" env:"FSVC_CONCURRENCY"`
+	AwaitingRegex   string          `name:"awaiting-agent-regex" help:"List tickets whose latest comment matches this regex as awaiting agent, for tickets overview" env:"FSVC_AWAITING_AGENT_REGEX"`
 	Version         VersionCmd      `cmd:"" help:"Show version"`
 	Session         SessionCmd      `cmd:"" help:"Verify the session cookie"`
 	Tickets         TicketsCmdGroup `cmd:"" help:"Work with tickets"`
 	Config          ConfigCmdGroup  `cmd:"" help:"Manage configuration"`
 }
 
+// Version is the build version, overridden at link time.
 var Version = "dev"
 
+// VersionCmd prints the build version.
 type VersionCmd struct{}
 
+// Run prints Version.
 func (c *VersionCmd) Run() error {
 	fmt.Println(Version)
 	return nil
